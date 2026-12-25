@@ -44,6 +44,11 @@ def main() -> None:
         help="Algoritma klasifikasi scikit-learn",
     )
     parser.add_argument(
+        "--balance-classes",
+        action="store_true",
+        help="Seimbangkan kelas hanya pada data latih (data uji tetap 100% real)",
+    )
+    parser.add_argument(
         "--bootstrap-demo",
         action="store_true",
         help="Buat dataset simulasi awal jika belum ada dataset real (khusus pengujian awal)",
@@ -70,6 +75,7 @@ def main() -> None:
         algorithm=args.algorithm,
         source_dataset=str(args.data),
         is_simulated_baseline=is_demo,
+        balance_classes=args.balance_classes,
     )
     saved_path = save_model_bundle(bundle, args.out)
     ev = bundle.evaluation

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 from hydroshield.ml.pipeline import (
@@ -92,3 +93,21 @@ def test_clean_rejects_small_dataset_or_missing_class() -> None:
     two_class_df = two_class_df[two_class_df["label"] != "BAHAYA"]
     with pytest.raises(DatasetValidationError):
         train_and_evaluate(two_class_df, min_rows=150)
+
+
+def test_deduplicate_before_split_and_train_only_balancing() -> None:
+    """Baris duplikat dibuang sebelum split dan balancing tidak menyentuh data uji."""
+    base_df = generate_baseline_demo_dataset(rows_per_class=60, seed=11)
+    duplicated_df = pd.concat([base_df, base_df.iloc[:40]], ignore_index=True)
+
+    bundle = train_and_evaluate(
+        duplicated_df,
+        algorithm="random_forest",
+        source_dataset="unit_test_dedup",
+        min_rows=150,
+        balance_classes=True,
+    )
+    ev = bundle.evaluation
+    assert ev.dataset_rows == len(base_df)
+    assert ev.test_rows == int(round(len(base_df) * 0.2))
+    assert ev.accuracy >= 0.90

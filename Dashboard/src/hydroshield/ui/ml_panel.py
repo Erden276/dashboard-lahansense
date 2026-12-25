@@ -52,7 +52,12 @@ def render_ml_tab(
     settings: Settings,
 ) -> None:
     """Render tab Pengumpulan Dataset & Training/Evaluasi Model ML Stage 3."""
-    st.subheader("🧠 Dataset Sensor & Model Machine Learning (Scikit-Learn)")
+    head_col, reload_col = st.columns([3.0, 1.0])
+    with head_col:
+        st.subheader("🧠 Dataset Sensor & Model Machine Learning (Scikit-Learn)")
+    with reload_col:
+        if st.button("🔄 Muat Ulang Data", width="stretch", key="btn_refresh_ml_tab"):
+            st.rerun()
 
     dataset_bytes, total_rows, class_counts = storage.export_ml_dataset_csv()
 
@@ -93,15 +98,20 @@ def render_ml_tab(
 
     with st.container(border=True):
         st.markdown("**2. Training & Evaluasi Model Klasifikasi**")
+        real_csv_path = Path(settings.dataset_path).with_name("sensor_dataset_real_raw.csv")
+        source_options = [
+            "Data Terekam SQLite (Real Sensor)",
+            "Upload File CSV",
+            "Dataset Simulasi Awal (Demo)",
+        ]
+        if real_csv_path.exists():
+            source_options.insert(0, "Dataset Sensor Real CSV (ESP32)")
+
         col_src, col_alg = st.columns([1.4, 1.0])
         with col_src:
             source_option = st.radio(
                 "Sumber Dataset Training",
-                options=[
-                    "Data Terekam SQLite (Real Sensor)",
-                    "Upload File CSV",
-                    "Dataset Simulasi Awal (Demo)",
-                ],
+                options=source_options,
                 horizontal=False,
                 key="ml_dataset_source",
             )
@@ -116,6 +126,15 @@ def render_ml_tab(
                 }[x],
                 key="ml_algorithm_choice",
             )
+            balance_classes = st.checkbox(
+                "⚖️ Seimbangkan Kelas Otomatis (Training Split)",
+                value=True,
+                help=(
+                    "Data duplikat dihapus sebelum split agar tidak terjadi data leakage. "
+                    "Penyeimbangan kelas hanya dilakukan pada data latih; data uji tetap 100% real."
+                ),
+                key="ml_balance_classes",
+            )
 
         uploaded_file = None
         if source_option == "Upload File CSV":
@@ -127,7 +146,11 @@ def render_ml_tab(
 
         if st.button("🚀 Latih & Evaluasi Model Sekarang", type="primary", key="btn_train_ml"):
             try:
-                if source_option == "Data Terekam SQLite (Real Sensor)":
+                if source_option == "Dataset Sensor Real CSV (ESP32)":
+                    df_train = pd.read_csv(real_csv_path)
+                    source_name = f"Dataset Real Sensor ESP32 ({real_csv_path.name}, dedup)"
+                    is_demo = False
+                elif source_option == "Data Terekam SQLite (Real Sensor)":
                     df_train = storage.export_ml_dataset_dataframe()
                     source_name = "Rekaman Sensor SQLite (Real)"
                     is_demo = False
@@ -148,6 +171,7 @@ def render_ml_tab(
                     source_dataset=source_name,
                     is_simulated_baseline=is_demo,
                     min_rows=150,
+                    balance_classes=balance_classes,
                 )
                 saved = registry.set_bundle(bundle)
                 st.success(f"Model berhasil dilatih dan disimpan ke `{saved}`!")

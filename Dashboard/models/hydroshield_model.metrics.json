@@ -1,12 +1,12 @@
 {
   "model_name": "RandomForestClassifier",
-  "dataset_rows": 180,
-  "train_rows": 144,
-  "test_rows": 36,
+  "dataset_rows": 482,
+  "train_rows": 750,
+  "test_rows": 97,
   "class_distribution": {
-    "AMAN": 60,
-    "SIAGA": 60,
-    "BAHAYA": 60
+    "AMAN": 408,
+    "SIAGA": 64,
+    "BAHAYA": 10
   },
   "accuracy": 1.0,
   "precision_weighted": 1.0,
@@ -14,19 +14,19 @@
   "f1_weighted": 1.0,
   "confusion_matrix": [
     [
-      12,
+      82,
       0,
       0
     ],
     [
       0,
-      12,
+      13,
       0
     ],
     [
       0,
       0,
-      12
+      2
     ]
   ],
   "labels": [
@@ -39,22 +39,22 @@
       "precision": 1.0,
       "recall": 1.0,
       "f1-score": 1.0,
-      "support": 12.0
+      "support": 82.0
     },
     "SIAGA": {
       "precision": 1.0,
       "recall": 1.0,
       "f1-score": 1.0,
-      "support": 12.0
+      "support": 13.0
     },
     "BAHAYA": {
       "precision": 1.0,
       "recall": 1.0,
       "f1-score": 1.0,
-      "support": 12.0
+      "support": 2.0
     }
   },
-  "source_dataset": "Baseline Simulasi Awal",
-  "is_simulated_baseline": true,
-  "trained_at": "2026-12-07T14:18:11+07:00"
+  "source_dataset": "Dataset Real Sensor ESP32 (sensor_dataset_real_raw.csv, dedup)",
+  "is_simulated_baseline": false,
+  "trained_at": "2026-12-11T19:58:02+07:00"
 }

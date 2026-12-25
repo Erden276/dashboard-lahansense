@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import random
 import threading
 from dataclasses import asdict, dataclass
@@ -31,6 +32,7 @@ from sklearn.tree import DecisionTreeClassifier
 from hydroshield.models import PredictionResult, TelemetryPayload
 
 ML_CLASSES: tuple[str, ...] = ("AMAN", "SIAGA", "BAHAYA")
+logger = logging.getLogger(__name__)
 FEATURE_COLUMNS: tuple[str, ...] = (
     "jarak_cm",
     "suhu",
@@ -99,6 +101,7 @@ def clean_and_prepare_dataframe(
     *,
     default_batas_bahaya: int = 30,
     min_rows: int = 150,
+    deduplicate: bool = True,
 ) -> pd.DataFrame:
     """Bersihkan dataset sensor dan siapkan fitur serta label yang valid."""
     if df.empty:
@@ -137,6 +140,10 @@ def clean_and_prepare_dataframe(
         & working["label"].isin(ML_CLASSES)
     )
     cleaned = working.loc[valid_mask].copy()
+    if deduplicate:
+        cleaned = cleaned.drop_duplicates(
+            subset=["jarak_cm", "suhu", "lembap", "batas_bahaya", "label"]
+        )
     cleaned["selisih_bahaya"] = cleaned["jarak_cm"] - cleaned["batas_bahaya"]
 
     if len(cleaned) < min_rows:
@@ -157,14 +164,84 @@ def clean_and_prepare_dataframe(
 
 def _build_classifier(algorithm: str) -> tuple[str, Any]:
     if algorithm == "decision_tree":
-        return "DecisionTreeClassifier", DecisionTreeClassifier(max_depth=6, random_state=42)
+        return "DecisionTreeClassifier", DecisionTreeClassifier(
+            max_depth=6,
+            class_weight="balanced",
+            random_state=42,
+        )
     if algorithm == "logistic_regression":
-        return "LogisticRegression", LogisticRegression(max_iter=1000, random_state=42)
+        return "LogisticRegression", LogisticRegression(
+            max_iter=1000,
+            class_weight="balanced",
+            random_state=42,
+        )
     return "RandomForestClassifier", RandomForestClassifier(
         n_estimators=120,
         max_depth=8,
+        class_weight="balanced",
         random_state=42,
     )
+
+
+def _balance_training_data(
+    x_train: pd.DataFrame,
+    y_train: pd.Series,
+    *,
+    seed: int = 42,
+) -> tuple[pd.DataFrame, pd.Series]:
+    """Seimbangkan jumlah sampel per kelas pada data latih (tanpa menyentuh data uji)."""
+    counts = y_train.value_counts()
+    if counts.empty:
+        return x_train, y_train
+
+    # Target berada di antara median dan maksimum (maks 250 per kelas) agar tidak terlalu timpang
+    max_count = int(counts.max())
+    target_per_class = min(max(max_count, 60), 250)
+    rng = random.Random(seed)
+
+    combined = x_train.copy()
+    combined["_label"] = y_train.values
+    balanced_parts: list[pd.DataFrame] = []
+
+    for cls in ML_CLASSES:
+        cls_df = combined[combined["_label"] == cls]
+        if cls_df.empty:
+            continue
+        if len(cls_df) >= target_per_class:
+            sampled = cls_df.sample(n=target_per_class, random_state=seed)
+            balanced_parts.append(sampled)
+        else:
+            extra_needed = target_per_class - len(cls_df)
+            base_rows = cls_df.to_dict(orient="records")
+            synth_rows: list[dict[str, Any]] = []
+            for _ in range(extra_needed):
+                row = dict(rng.choice(base_rows))
+                batas_bahaya = float(row["batas_bahaya"])
+                batas_siaga = batas_bahaya + 15.0
+                jarak = float(row["jarak_cm"]) + rng.uniform(-0.8, 0.8)
+                if cls == "BAHAYA":
+                    jarak = max(2.0, min(batas_bahaya, jarak))
+                elif cls == "SIAGA":
+                    jarak = max(batas_bahaya + 0.2, min(batas_siaga, jarak))
+                else:
+                    jarak = max(batas_siaga + 0.5, jarak)
+                row["jarak_cm"] = round(jarak, 1)
+                row["selisih_bahaya"] = round(jarak - batas_bahaya, 1)
+                if pd.notna(row.get("suhu")):
+                    row["suhu"] = round(float(row["suhu"]) + rng.uniform(-0.3, 0.3), 1)
+                if pd.notna(row.get("lembap")):
+                    row["lembap"] = round(
+                        max(20.0, min(100.0, float(row["lembap"]) + rng.uniform(-1.5, 1.5))), 1
+                    )
+                synth_rows.append(row)
+            balanced_parts.append(pd.concat([cls_df, pd.DataFrame(synth_rows)], ignore_index=True))
+
+    balanced = (
+        pd.concat(balanced_parts, ignore_index=True)
+        .sample(frac=1.0, random_state=seed)
+        .reset_index(drop=True)
+    )
+    return balanced[list(FEATURE_COLUMNS)], balanced["_label"]
 
 
 def train_and_evaluate(
@@ -175,9 +252,11 @@ def train_and_evaluate(
     is_simulated_baseline: bool = False,
     min_rows: int = 150,
     test_size: float = 0.2,
+    balance_classes: bool = False,
+    deduplicate: bool = True,
 ) -> LoadedModelBundle:
-    """Jalankan pipeline Clean -> Split -> Train -> Evaluate scikit-learn."""
-    cleaned = clean_and_prepare_dataframe(df, min_rows=min_rows)
+    """Jalankan pipeline Clean -> Dedup -> Split -> Train -> Evaluate scikit-learn."""
+    cleaned = clean_and_prepare_dataframe(df, min_rows=min_rows, deduplicate=deduplicate)
     x_data = cleaned[list(FEATURE_COLUMNS)]
     y_data = cleaned["label"]
 
@@ -188,6 +267,8 @@ def train_and_evaluate(
         stratify=y_data,
         random_state=42,
     )
+    if balance_classes:
+        x_train, y_train = _balance_training_data(x_train, y_train, seed=42)
 
     model_name, clf = _build_classifier(algorithm)
     pipeline = Pipeline(
@@ -263,14 +344,23 @@ def save_model_bundle(bundle: LoadedModelBundle, model_path: str | Path) -> Path
 
 
 def load_model_bundle(model_path: str | Path) -> LoadedModelBundle | None:
-    """Muat model terlatih dari disk, atau None jika file belum ada."""
+    """Muat model terlatih dari disk, atau None jika file belum ada atau tidak kompatibel."""
     target = Path(model_path)
     if not target.exists():
         return None
-    payload = joblib.load(target)
-    eval_data = payload["evaluation"]
-    evaluation = ModelEvaluation(**eval_data)
-    return LoadedModelBundle(pipeline=payload["pipeline"], evaluation=evaluation)
+    try:
+        payload = joblib.load(target)
+        eval_data = payload["evaluation"]
+        evaluation = ModelEvaluation(**eval_data)
+        return LoadedModelBundle(pipeline=payload["pipeline"], evaluation=evaluation)
+    except (TypeError, ValueError, EOFError, AttributeError, ModuleNotFoundError, KeyError) as exc:
+        logger.warning(
+            "Model tersimpan di %s tidak kompatibel dengan versi scikit-learn saat ini (%s); "
+            "model akan dibuat ulang.",
+            target,
+            exc,
+        )
+        return None
 
 
 def predict_telemetry(
